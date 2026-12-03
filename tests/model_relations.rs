@@ -1531,6 +1531,25 @@ async fn join_table_writes_take_models_or_keys_alone_or_in_lists() -> laravel::R
 }
 
 #[tokio::test]
+async fn join_table_writes_take_more_keys_than_a_query_can_bind() -> laravel::Result<()> {
+    app()
+        .scope(async || {
+            seed().await?;
+            let post = Post::find_or_fail(3).await?;
+            let keys: Vec<i64> = (1..=40_000).collect();
+
+            assert_eq!(post.tags().detach(&keys).await?, 0);
+            assert_eq!(
+                post.tags().update_join_row(&keys, db::values! { pinned: true }).await?,
+                0
+            );
+
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
 #[should_panic(expected = "Post::comments isn't loaded; add `.with(Post::comments)` to the query")]
 async fn reading_an_unloaded_relation_panics_with_the_call_that_loads_it() {
     app()

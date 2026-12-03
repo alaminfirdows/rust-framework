@@ -10,7 +10,7 @@ use futures_util::future::BoxFuture;
 
 use super::join_row::{JoinItem, JoinRow, JoinValues, Joined, JoinedQuery};
 
-use super::relation::{AnyRelation, JoinMorph, JoinTable};
+use super::relation::{AnyRelation, CHUNK, JoinMorph, JoinTable};
 use super::{__create_many, CreateBuilder, CreateMany, IntoCreate, Model, Timestamps};
 use crate::Result;
 use crate::db::{Builder, Condition, Source, Values, col};
@@ -258,7 +258,11 @@ impl<P: Model, N: Model, J: JoinItem<N>> ManyToMany<P, N, J> {
             if keys.is_empty() {
                 return Ok(0);
             }
-            relation.rows_of(&keys, location).delete().await
+            let mut deleted = 0;
+            for rows in relation.chunks_of(&keys, location) {
+                deleted += rows.delete().await?;
+            }
+            Ok(deleted)
         }
     }
 
@@ -361,7 +365,11 @@ impl<P: Model, N: Model, J: JoinItem<N>> ManyToMany<P, N, J> {
             if keys.is_empty() {
                 return Ok(0);
             }
-            relation.rows_of(&keys, location).update(values).await
+            let mut updated = 0;
+            for rows in relation.chunks_of(&keys, location) {
+                updated += rows.update(values.clone()).await?;
+            }
+            Ok(updated)
         }
     }
 
@@ -417,7 +425,9 @@ impl<P: Model, N: Model, J: JoinItem<N>> ManyToMany<P, N, J> {
         async move {
             let changes = decide(&wanted, linked.await?);
             if !changes.detached.is_empty() {
-                relation.rows_of(&changes.detached, location).delete().await?;
+                for rows in relation.chunks_of(&changes.detached, location) {
+                    rows.delete().await?;
+                }
             }
             let mut values: HashMap<N::Key, Option<Values>> = wanted.into_iter().collect();
             let attached = changes
@@ -461,6 +471,12 @@ impl<P: Model, N: Model, J: JoinItem<N>> ManyToMany<P, N, J> {
     fn rows_of(&self, keys: &[N::Key], location: &'static Location<'static>) -> Builder {
         let column = col(format!("{}.{}", self.table.table, self.table.related_column));
         self.table(location).filter(column.is_in(keys.iter().cloned()))
+    }
+
+    /// Returns a query of the parent's join rows for each chunk of `keys`, so no query binds more
+    /// keys than a database allows.
+    fn chunks_of(&self, keys: &[N::Key], location: &'static Location<'static>) -> Vec<Builder> {
+        keys.chunks(CHUNK).map(|keys| self.rows_of(keys, location)).collect()
     }
 
     /// Returns a new join row for `key`, with `values`.
