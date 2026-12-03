@@ -123,8 +123,15 @@ impl Throttle {
     /// strictest of them.
     #[must_use]
     pub fn and(mut self, limit: Limit) -> Self {
-        self.limits.push(limit);
-        self.limits.sort_by_key(|limit| limit.millis());
+        // A bucket counts one span, so keep only the strictest limit for each span.
+        match self.limits.iter_mut().find(|other| other.millis() == limit.millis()) {
+            Some(other) if limit.max() < other.max() => *other = limit,
+            Some(_) => {}
+            None => {
+                self.limits.push(limit);
+                self.limits.sort_by_key(|limit| limit.millis());
+            }
+        }
         self
     }
 
@@ -219,15 +226,7 @@ impl Middleware for Throttle {
 
         let mut counted: Vec<Bucket> = Vec::with_capacity(self.limits.len());
         let mut fewest: Option<Quota> = None;
-        for (index, &limit) in self.limits.iter().enumerate() {
-            // A bucket counts one span, so of limits sharing a span only the strictest counts.
-            let looser = self.limits.iter().enumerate().any(|(other_index, other)| {
-                other.millis() == limit.millis()
-                    && (other.max() < limit.max() || (other.max() == limit.max() && other_index < index))
-            });
-            if looser {
-                continue;
-            }
+        for &limit in &self.limits {
             match Bucket::new(&format!("{key}|per:{}", limit.millis()), limit)
                 .attempt()
                 .await?
