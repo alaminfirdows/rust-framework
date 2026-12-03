@@ -180,6 +180,9 @@ fn app() -> Application {
                 route
                     .get("/second-and-minute", ok)
                     .middleware(Throttle::new(Limit::per_second(1)).and(Limit::per_minute(3)));
+                route
+                    .get("/minutes", ok)
+                    .middleware(Throttle::new(Limit::per_minute(60)).and(Limit::per_minute(10)));
                 route.get("/teams", ok).middleware(throttle_teams);
                 route.get("/team-exports", ok).middleware(throttle_team_exports);
                 route.get("/plan", ok).middleware(throttle_plan);
@@ -407,6 +410,19 @@ async fn requests_that_one_limit_rejects_dont_count_toward_the_others() {
         .await
         .assert_status(429)
         .assert_header("x-ratelimit-limit", "3");
+}
+
+#[tokio::test]
+async fn limits_that_share_a_span_count_as_the_strictest() {
+    let app = app();
+
+    for _ in 0..10 {
+        app.get("/minutes")
+            .await
+            .assert_ok()
+            .assert_header("x-ratelimit-limit", "10");
+    }
+    app.get("/minutes").await.assert_status(429);
 }
 
 #[tokio::test]
