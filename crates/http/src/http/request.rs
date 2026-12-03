@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::error::Error as StdError;
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -920,26 +921,51 @@ pub fn lazy_origin(headers: &HeaderMap, uri: &Uri) -> crate::context::LazyOrigin
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.split(',').next())
         .map(str::trim)
-        .filter(|host| !host.is_empty() && is_valid_host(host))
+        .filter(|host| !host.is_empty())
+        .map(without_trailing_dot)
+        .filter(|host| is_valid_host(host))
     {
-        return crate::context::LazyOrigin::from_owned_host(scheme, forwarded_host.to_owned());
+        return crate::context::LazyOrigin::from_owned_host(scheme, forwarded_host.into_owned());
     }
 
     if let Some(host_header) = headers.get(header::HOST)
-        && host_header.to_str().is_ok_and(is_valid_host)
+        && let Ok(host) = host_header.to_str()
     {
-        return crate::context::LazyOrigin::from_header_host(scheme, host_header.clone());
+        match without_trailing_dot(host) {
+            Cow::Borrowed(host) if is_valid_host(host) => {
+                return crate::context::LazyOrigin::from_header_host(scheme, host_header.clone());
+            }
+            Cow::Owned(host) if is_valid_host(&host) => {
+                return crate::context::LazyOrigin::from_owned_host(scheme, host);
+            }
+            _ => {}
+        }
     }
 
-    if uri
-        .authority()
-        .map(http::uri::Authority::as_str)
-        .is_some_and(is_valid_host)
-    {
-        return crate::context::LazyOrigin::from_uri_host(scheme, uri.clone());
+    if let Some(authority) = uri.authority().map(http::uri::Authority::as_str) {
+        match without_trailing_dot(authority) {
+            Cow::Borrowed(host) if is_valid_host(host) => {
+                return crate::context::LazyOrigin::from_uri_host(scheme, uri.clone());
+            }
+            Cow::Owned(host) if is_valid_host(&host) => {
+                return crate::context::LazyOrigin::from_owned_host(scheme, host);
+            }
+            _ => {}
+        }
     }
 
     crate::context::LazyOrigin::from_static_host(scheme, "localhost")
+}
+
+/// The host without the dot that ends a fully qualified name, so `example.com.:8080` is
+/// `example.com:8080`.
+fn without_trailing_dot(host: &str) -> Cow<'_, str> {
+    let (name, port) = host.rfind(':').map_or((host, ""), |colon| host.split_at(colon));
+
+    match name.strip_suffix('.') {
+        Some(name) => Cow::Owned(format!("{name}{port}")),
+        None => Cow::Borrowed(host),
+    }
 }
 
 fn is_valid_host(value: &str) -> bool {
@@ -960,6 +986,7 @@ fn is_valid_host(value: &str) -> bool {
 
     let host_is_valid = host.is_none_or(|host| {
         !host.is_empty()
+            && !host.ends_with('.')
             && host
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || b"-._".contains(&byte))
@@ -992,6 +1019,8 @@ mod tests {
     #[case::empty_port("example.com:", false)]
     #[case::empty("", false)]
     #[case::bad_ipv6("[evil.com]", false)]
+    #[case::trailing_dot("example.com.", false)]
+    #[case::only_dots("..", false)]
     fn hosts_are_validated(#[case] host: &str, #[case] valid: bool) {
         assert_eq!(is_valid_host(host), valid);
     }
@@ -1003,6 +1032,22 @@ mod tests {
         headers.insert("x-forwarded-proto", "javascript".parse().unwrap());
 
         assert_eq!(origin(&headers, &Uri::from_static("/")), "http://localhost");
+    }
+
+    #[rstest]
+    #[case::trailing_dot("example.com.", "http://example.com")]
+    #[case::trailing_dot_and_port("example.com.:8080", "http://example.com:8080")]
+    #[case::two_trailing_dots("example.com..", "http://localhost")]
+    #[case::dot(".", "http://localhost")]
+    #[case::dots("..", "http://localhost")]
+    fn the_root_drops_one_trailing_dot_from_the_host(#[case] host: &str, #[case] expected: &str) {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, host.parse().unwrap());
+        assert_eq!(origin(&headers, &Uri::from_static("/")), expected);
+
+        headers.remove(header::HOST);
+        headers.insert("x-forwarded-host", host.parse().unwrap());
+        assert_eq!(origin(&headers, &Uri::from_static("/")), expected);
     }
 
     #[tokio::test]
