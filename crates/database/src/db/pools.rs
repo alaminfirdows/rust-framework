@@ -595,6 +595,17 @@ fn host_endpoint<DB: Backend>(options: &<DB::Connection as sqlx::Connection>::Op
     None
 }
 
+fn is_in_memory<DB: Backend>(options: &<DB::Connection as sqlx::Connection>::Options) -> bool {
+    let options: &dyn Any = options;
+    #[cfg(feature = "database-sqlite")]
+    if let Some(sqlite) = options.downcast_ref::<sqlx::sqlite::SqliteConnectOptions>() {
+        // SQLx exposes no getter, and rendering the URL panics for `in_memory(true)`.
+        return format!("{sqlite:?}").contains("in_memory: true");
+    }
+    let _ = options;
+    false
+}
+
 #[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
 fn format_host_port(host: &str, port: u16) -> String {
     if host.contains(':') {
@@ -635,12 +646,14 @@ fn lazy_pools<DB: Backend>(entry: &Entry, endpoint: Option<&Endpoint>, mode: &Mo
         .map(|(source, host)| {
             let options = DB::options(&source, &entry.base_path, host)?;
             let statements = Arc::new(config.init_sql.clone());
+            // An in-memory SQLite database lasts only as long as one of its connections stays open.
+            let keep_open = is_in_memory::<DB>(&options);
             let pool = match mode {
                 Mode::Configured => PoolOptions::<DB>::new()
                     .max_connections(config.max_connections)
                     .acquire_timeout(*config.acquire_timeout)
-                    .idle_timeout(config.idle_timeout.map(Duration::from))
-                    .max_lifetime(config.max_lifetime.map(Duration::from))
+                    .idle_timeout(config.idle_timeout.filter(|_| !keep_open).map(Duration::from))
+                    .max_lifetime(config.max_lifetime.filter(|_| !keep_open).map(Duration::from))
                     // SQLx pings every connection it hands out by default, a round trip per query.
                     // Ping only a connection that sat idle long enough for the server or a proxy to drop it.
                     .test_before_acquire(false)

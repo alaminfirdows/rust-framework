@@ -42,6 +42,22 @@ async fn initialization_runs_on_each_physical_connection_and_replacement() -> la
 }
 
 #[tokio::test]
+async fn in_memory_sqlite_keeps_its_data_past_the_idle_timeout_and_max_lifetime() -> laravel::Result<()> {
+    let mut config = ConnectionConfig::new("sqlite::memory:");
+    config.idle_timeout = Some(Duration::from_millis(100).into());
+    config.max_lifetime = Some(Duration::from_millis(100).into());
+    let connection = manager().connect(config)?.typed::<Sqlite>()?;
+    sqlx::query("CREATE TABLE notes (body TEXT)")
+        .execute(&mut *connection.acquire().await?)
+        .await?;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    sqlx::query("INSERT INTO notes VALUES ('kept')")
+        .execute(&mut *connection.acquire().await?)
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn endpoint_url_replaces_native_options_but_keeps_initialization() -> laravel::Result<()> {
     let mut config = ConnectionConfig::sqlite(SqliteConnectOptions::new().filename("missing/native.sqlite"))
         .initialize("PRAGMA cache_size = 1234");
