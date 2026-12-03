@@ -6,7 +6,19 @@ pub(super) fn singular(value: &str) -> String {
     inflect(value, 1)
 }
 
+/// Words that `pluralizer` singularizes like "church", so "caches" would become "cach".
+fn add_irregular_rules() {
+    static ADDED: std::sync::Once = std::sync::Once::new();
+
+    ADDED.call_once(|| {
+        for (singular, plural) in [("cache", "caches"), ("niche", "niches"), ("avalanche", "avalanches")] {
+            pluralizer::add_irregular_rule(singular.to_owned(), plural.to_owned());
+        }
+    });
+}
+
 fn inflect(value: &str, count: isize) -> String {
+    add_irregular_rules();
     let (stem, word) = value.split_at(last_word(value));
     if word.is_empty() {
         return value.to_owned();
@@ -92,6 +104,11 @@ mod tests {
     #[case("BlogPosts", "BlogPost")]
     #[case("Children", "Child")]
     #[case("USERS", "USER")]
+    #[case("caches", "cache")]
+    #[case("niches", "niche")]
+    #[case("avalanches", "avalanche")]
+    #[case("PageCaches", "PageCache")]
+    #[case("page_caches", "page_cache")]
     fn singulars_follow_english_rules(#[case] value: &str, #[case] expected: &str) {
         assert_eq!(singular(value), expected);
     }
